@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -119,13 +120,18 @@ def pick_quality(variants, quality):
 
 
 def download(url, dest, retries=3):
+    directory = os.path.dirname(os.path.abspath(dest))
     for attempt in range(1, retries + 1):
+        partial = None
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=60) as resp:
                 total = int(resp.headers.get("Content-Length") or 0)
                 got = 0
-                with open(dest, "wb") as f:
+                # Stage the response on the same volume. An interrupted retry
+                # must never truncate a previously downloaded file.
+                with tempfile.NamedTemporaryFile(dir=directory, suffix=".part", delete=False) as f:
+                    partial = f.name
                     while True:
                         chunk = resp.read(1024 * 256)
                         if not chunk:
@@ -137,14 +143,21 @@ def download(url, dest, retries=3):
                                 got // 1048576, total // 1048576, got * 100.0 / total),
                                 end="", flush=True)
                 print()
-                if total and got < total:
+                if not got:
+                    raise RuntimeError("下载响应为空")
+                if total and got != total:
                     raise RuntimeError("下载不完整（%d/%d 字节）" % (got, total))
-                return got
+            os.replace(partial, dest)
+            partial = None
+            return got
         except Exception as e:
             print("\n  第 %d 次下载失败：%s" % (attempt, e))
             if attempt == retries:
                 raise
-            time.sleep(2)
+        finally:
+            if partial is not None:
+                os.remove(partial)
+        time.sleep(2)
     raise RuntimeError("下载失败")
 
 
